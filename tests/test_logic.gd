@@ -9,11 +9,11 @@ func _initialize() -> void:
 	m.S = m.fresh(); m.claims.fill(null); m.bots.clear()
 	var ok := true
 	# Karotte pflanzen, 5 s wachsen lassen, ernten
-	m.act(5, 2, true)
+	m.act(m.FC, m.FR, true)
 	_check(m.S.plots[0].crop == "karotte" and m.S.money == 9.0, "pflanzen", ok)
 	m.update(4.9); _check(not m.ripe(0), "nach 4.9 s noch nicht reif", ok)
 	m.update(0.2); _check(m.ripe(0), "nach 5 s reif", ok)
-	m.act(5, 2, true); _check(m.S.inv.karotte == 1, "ernten", ok)
+	m.act(m.FC, m.FR, true); _check(m.S.inv.karotte == 1, "ernten", ok)
 	m.sell(true); _check(m.S.money == 12.0, "verkaufen 3 €", ok)
 	# Erntemaschine kaufen und arbeiten lassen
 	m.S.money = 500.0

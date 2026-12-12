@@ -1,6 +1,6 @@
 # Gärtner & Metzger (Godot 4.8)
 
-Top-down Farm-Spiel: Du bist Gärtner und Metzger. Karotten (5 s), Kürbisse (15 s) und
+3D-Farm-Spiel mit Kamera von schräg oben, die dem Gärtner folgt (Welt: 36 × 24 Felder). Du bist Gärtner und Metzger. Karotten (5 s), Kürbisse (15 s) und
 Zuckerrüben (20 s) pflanzen, ernten, am Markt verkaufen. Mit dem Geld: Erntemaschine,
 Pflanzmaschine, Helfer-Gärtner, mehr Beete, Werkzeuge (Gummistiefel, Gießkanne, Sichel)
 und die Schlachtstätte mit Messer und Fleischwolf. Ressourcen: Geld, Pflanzen, Fleisch, Zucker.
