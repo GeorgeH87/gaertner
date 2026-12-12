@@ -395,18 +395,7 @@ func _notification(what: int) -> void:
 
 
 func _unhandled_input(ev: InputEvent) -> void:
-	if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
-		var from := cam.project_ray_origin(ev.position)
-		var ray := cam.project_ray_normal(ev.position)
-		if ray.y >= -0.01:
-			return
-		var hit := from + ray * (-from.y / ray.y)
-		var c := floori(hit.x)
-		var r := floori(hit.z)
-		if c < 0 or r < 0 or c >= C or r >= R:
-			return
-		P["target"] = {"c": c, "r": r, "pos": Vector2((c + .5) * T, (r + .5) * T)}
-	elif ev is InputEventJoypadButton and ev.pressed:
+	if ev is InputEventJoypadButton and ev.pressed:
 		match ev.button_index:
 			JOY_BUTTON_A, JOY_BUTTON_X:
 				use_here()
@@ -548,8 +537,6 @@ var sl_built: Node3D
 var sl_label: Label3D
 var sl_bar_bg: MeshInstance3D
 var sl_bar: MeshInstance3D
-var cursor: MeshInstance3D
-var target_mark: MeshInstance3D
 var butterflies: Array = []
 
 
@@ -824,9 +811,6 @@ func build_world() -> void:
 	player_dust.initial_velocity_max = 0.5
 	player_dust.gravity = Vector3(0, -0.3, 0)
 	player_dust.emitting = false
-	cursor = box(world, Vector3(.96, .02, .96), Vector3.ZERO, Color(1, 1, 1, .28))
-	target_mark = cyl(world, .18, .18, .02, Vector3.ZERO, glow_mat("#ffffff", 1.2), 20)
-	target_mark.visible = false
 	for k in 7:
 		butterflies.append(butterfly(world, k))
 
@@ -1422,14 +1406,6 @@ func sync_world(dt: float) -> void:
 		else:
 			nd.get_node("body").position.y = sin(t * 40) * .012 if (b["work"] > 0 or bm) else 0.0
 
-	var pc2 := floori(P["pos"].x / T)
-	var pr := floori(P["pos"].y / T)
-	var on_plot := plot_at(pc2, pr) >= 0 and plot_at(pc2, pr) < n
-	cursor.position = Vector3(pc2 + .5, .175 if on_plot else .03, pr + .5)
-	target_mark.visible = P["target"] != null
-	if P["target"] != null:
-		target_mark.position = w3(P["target"]["pos"], .2)
-		target_mark.scale = Vector3.ONE * (1.0 + sin(t * 6) * .15)
 
 	# Schmetterlinge
 	for bf in butterflies:
@@ -1583,7 +1559,7 @@ func _build_ui() -> void:
 	ui_hint.add_theme_font_size_override("normal_font_size", 16)
 	ui_hint.add_theme_font_size_override("bold_font_size", 16)
 	hint_box.add_child(ui_hint)
-	var keys := _lbl("Stick oder Gamepad: laufen · Benutzen / A: pflanzen, ernten, verkaufen · geht auch: Klick auf den Boden, WASD + Leertaste", 13, Color("#cfe8cf"))
+	var keys := _lbl("Stick oder Gamepad: laufen · Benutzen / A: pflanzen, ernten, verkaufen · Tastatur: WASD + Leertaste", 13, Color("#cfe8cf"))
 	keys.position = Vector2(14, 34)
 	keys.size = Vector2(856, 20)
 	hint_box.add_child(keys)
@@ -1800,7 +1776,7 @@ func refresh() -> void:
 			break
 	var h := ""
 	if not S["harvested"] and not growing:
-		h = "Lauf zu einem [b]braunen Beet[/b] und drück [b]Benutzen[/b] (oder klick drauf): Karotten pflanzen, 1 € Samen."
+		h = "Lauf zu einem [b]braunen Beet[/b] und drück [b]Benutzen[/b]: Karotten pflanzen, 1 € Samen."
 	elif not S["harvested"]:
 		h = "Karotten wachsen in [b]5 Sekunden[/b]. Wenn es funkelt, nochmal [b]Benutzen[/b] zum Ernten."
 	elif not S["sold"]:
