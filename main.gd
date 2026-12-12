@@ -156,6 +156,7 @@ func plant(i: int, kind: String, quiet := false) -> bool:
 	p["crop"] = kind
 	p["t"] = 0.0
 	p["dur"] = cr["dur"] * (0.75 if own("kanne") else 1.0)
+	fx_burst(Vector3(p["c"] + .5, .15, p["r"] + .5), Color("#6b4024"), 8, 1.2)
 	return true
 
 
@@ -172,6 +173,8 @@ func harvest(i: int) -> void:
 	p["crop"] = ""
 	p["t"] = 0.0
 	S["harvested"] += 1
+	fx_burst(Vector3(p["c"] + .5, .3, p["r"] + .5), Color("#ff9a3a") if k == "karotte" else (Color("#f39c12") if k == "kuerbis" else Color("#e7a6c0")))
+	fx_burst(Vector3(p["c"] + .5, .3, p["r"] + .5), Color("#5aae4a"), 8, 1.6)
 
 
 func sell(quiet: bool) -> void:
@@ -187,6 +190,7 @@ func sell(quiet: bool) -> void:
 	for k in inv:
 		inv[k] = 0
 	flt(pos, "+%d €" % tot, Color("#ffd36b"))
+	fx_burst(Vector3(MARKET.position.x + 1, 1.0, MARKET.position.y + 1.3), Color("#ffd23a"), 24, 3.0)
 
 
 func feed() -> void:
@@ -294,6 +298,76 @@ func move_to(o: Dictionary, target: Vector2, sp: float, dt: float) -> bool:
 	return false
 
 
+# ---------------------------------------------------------------- Steuerung per Stick
+
+var joystick: Joystick
+
+
+## Bildschirm-Joystick: mit Finger oder Maus ziehen. value ist ein Vektor mit Länge 0..1.
+class Joystick extends Control:
+	var value := Vector2.ZERO
+	var active := false
+	const RAD := 70.0
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(RAD * 2, RAD * 2)
+		size = custom_minimum_size
+		mouse_filter = Control.MOUSE_FILTER_STOP
+
+	func _gui_input(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
+			active = ev.pressed
+			if active:
+				_set_from(ev.position)
+			else:
+				value = Vector2.ZERO
+			accept_event()
+			queue_redraw()
+		elif ev is InputEventMouseMotion and active:
+			_set_from(ev.position)
+			accept_event()
+
+	func _set_from(p: Vector2) -> void:
+		var v := (p - size / 2) / RAD
+		value = v.limit_length(1.0)
+		queue_redraw()
+
+	func _draw() -> void:
+		var c := size / 2
+		draw_circle(c, RAD, Color(0.08, 0.22, 0.11, 0.45), true, -1, true)
+		draw_circle(c, RAD - 2, Color(1, 1, 1, 0.55), false, 3, true)
+		for a in 4:
+			var d := Vector2.RIGHT.rotated(a * PI / 2)
+			draw_colored_polygon(PackedVector2Array([c + d * (RAD - 10), c + d * (RAD - 22) + d.orthogonal() * 8, c + d * (RAD - 22) - d.orthogonal() * 8]), Color(1, 1, 1, 0.6))
+		draw_circle(c + value * (RAD - 26), 30, Color(1, 1, 1, 0.92 if active else 0.75), true, -1, true)
+		draw_circle(c + value * (RAD - 26), 30, Color("#ff7a1a"), false, 4, true)
+
+
+func stick_vec() -> Vector2:
+	var v := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	if v.length() < 0.2:
+		v = Vector2.ZERO
+	var dp := Vector2(
+		float(Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_RIGHT)) - float(Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_LEFT)),
+		float(Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_DOWN)) - float(Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_UP)))
+	if dp != Vector2.ZERO:
+		v = dp.normalized()
+	if joystick != null and joystick.value.length() > 0.15:
+		v = joystick.value
+	return v.limit_length(1.0)
+
+
+func use_here() -> void:
+	act(floori(P["pos"].x / T), floori(P["pos"].y / T), false)
+
+
+func cycle_seed(d: int) -> void:
+	var opts := ORDER.filter(func(k): return S["seeds"].get(k, false))
+	var i := opts.find(S["sel"])
+	S["sel"] = opts[(i + d + opts.size()) % opts.size()]
+	refresh()
+
+
 # ---------------------------------------------------------------- Ablauf
 
 func _ready() -> void:
@@ -332,11 +406,19 @@ func _unhandled_input(ev: InputEvent) -> void:
 		if c < 0 or r < 0 or c >= C or r >= R:
 			return
 		P["target"] = {"c": c, "r": r, "pos": Vector2((c + .5) * T, (r + .5) * T)}
+	elif ev is InputEventJoypadButton and ev.pressed:
+		match ev.button_index:
+			JOY_BUTTON_A, JOY_BUTTON_X:
+				use_here()
+			JOY_BUTTON_LEFT_SHOULDER:
+				cycle_seed(-1)
+			JOY_BUTTON_RIGHT_SHOULDER:
+				cycle_seed(1)
 	elif ev is InputEventKey and ev.pressed:
 		var k: int = ev.physical_keycode
 		if k == KEY_SPACE or k == KEY_E:
 			if not ev.echo:
-				act(floori(P["pos"].x / T), floori(P["pos"].y / T), false)
+				use_here()
 			get_viewport().set_input_as_handled()
 		elif k >= KEY_1 and k <= KEY_3:
 			var s: String = ORDER[k - KEY_1]
@@ -373,13 +455,18 @@ func update(dt: float) -> void:
 		dir.y -= 1
 	if Input.is_physical_key_pressed(KEY_DOWN) or Input.is_physical_key_pressed(KEY_S):
 		dir.y += 1
+	var mag := 1.0
+	var stick := stick_vec()
+	if stick != Vector2.ZERO:
+		dir = stick
+		mag = minf(1.0, stick.length())
 	if dir != Vector2.ZERO:
 		P["target"] = null
-		P["pos"] += dir.normalized() * sp * dt
+		P["pos"] += dir.normalized() * sp * dt * mag
 		P["dir"] = dir.normalized()
 		if dir.x != 0:
 			P["face"] = int(signf(dir.x))
-		P["walk"] += dt
+		P["walk"] += dt * mag
 	elif P["target"] != null:
 		var t: Dictionary = P["target"]
 		if move_to(P, t["pos"], sp, dt):
@@ -398,6 +485,7 @@ func update(dt: float) -> void:
 			S["slQ"] -= 1
 			var n := 2 if own("wolf") else 1
 			S["inv"]["fleisch"] += n
+			fx_burst(Vector3(SL.position.x + 1, 1.0, SL.position.y + 1.8), Color("#e0574f"), 12, 2.0)
 			flt(Vector2((SL.position.x + 1) * T, SL.position.y * T), "+%d Fleisch" % n, Color("#ffd0c8"))
 
 	for b in bots:
@@ -440,12 +528,21 @@ func update(dt: float) -> void:
 # Spiellogik rechnet in Pixeln (1 Feld = T = 48). Die 3D-Welt nutzt 1 Feld = 1 Meter:
 # Spielposition (x, y) -> 3D (x / T, Höhe, y / T).
 
+const SH_GROUND := preload("res://shaders/ground.gdshader")
+const SH_GRASS := preload("res://shaders/grass.gdshader")
+const SH_WATER := preload("res://shaders/water.gdshader")
+const SH_FOLIAGE := preload("res://shaders/foliage.gdshader")
+const SH_PATTERN := preload("res://shaders/pattern.gdshader")
+
 var cam: Camera3D
 var cam_focus := Vector3.ZERO
+var world_root: Node3D
+var noise_tex: Texture2D
 var mats := {}
 var plot_nodes: Array = []
 var bot_nodes: Array = []
 var player_node: Node3D
+var player_dust: CPUParticles3D
 var sl_locked: Node3D
 var sl_built: Node3D
 var sl_label: Label3D
@@ -453,21 +550,54 @@ var sl_bar_bg: MeshInstance3D
 var sl_bar: MeshInstance3D
 var cursor: MeshInstance3D
 var target_mark: MeshInstance3D
+var butterflies: Array = []
 
 
 func w3(p: Vector2, y := 0.0) -> Vector3:
 	return Vector3(p.x / T, y, p.y / T)
 
 
-func mat(col) -> StandardMaterial3D:
+func mat(col) -> Material:
 	var c := Color(col)
 	var key := c.to_html()
 	if not mats.has(key):
 		var m := StandardMaterial3D.new()
 		m.albedo_color = c
-		m.roughness = 0.85
+		m.roughness = 0.8
 		if c.a < 1.0:
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mats[key] = m
+	return mats[key]
+
+
+func smat(shader: Shader, params: Dictionary) -> ShaderMaterial:
+	var key := str(shader.get_instance_id()) + str(params)
+	if not mats.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = shader
+		m.set_shader_parameter("noise", noise_tex)
+		for k in params:
+			m.set_shader_parameter(k, params[k])
+		mats[key] = m
+	return mats[key]
+
+
+func wood(col) -> Material:
+	return smat(SH_PATTERN, {"albedo": Color(col), "mode": 0})
+
+
+func leaves(col) -> Material:
+	return smat(SH_FOLIAGE, {"albedo": Color(col)})
+
+
+func glow_mat(col, energy := 2.0) -> Material:
+	var key := "glow" + Color(col).to_html() + str(energy)
+	if not mats.has(key):
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(col)
+		m.emission_enabled = true
+		m.emission = Color(col)
+		m.emission_energy_multiplier = energy
 		mats[key] = m
 	return mats[key]
 
@@ -476,8 +606,8 @@ func mesh(parent: Node3D, m: Mesh, pos: Vector3, col) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = m
 	mi.position = pos
-	mi.material_override = mat(col)
-	if Color(col).a < 1.0:
+	mi.material_override = col if col is Material else mat(col)
+	if not (col is Material) and Color(col).a < 1.0:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
@@ -489,12 +619,12 @@ func box(parent: Node3D, size: Vector3, pos: Vector3, col) -> MeshInstance3D:
 	return mesh(parent, m, pos, col)
 
 
-func sph(parent: Node3D, r: float, pos: Vector3, col, hs := 1.0) -> MeshInstance3D:
+func sph(parent: Node3D, r: float, pos: Vector3, col, hs := 1.0, seg := 16) -> MeshInstance3D:
 	var m := SphereMesh.new()
 	m.radius = r
 	m.height = 2 * r * hs
-	m.radial_segments = 16
-	m.rings = 8
+	m.radial_segments = seg
+	m.rings = seg / 2
 	return mesh(parent, m, pos, col)
 
 
@@ -505,6 +635,15 @@ func cyl(parent: Node3D, rt: float, rb: float, h: float, pos: Vector3, col, seg 
 	m.height = h
 	m.radial_segments = seg
 	m.rings = 1
+	return mesh(parent, m, pos, col)
+
+
+func capsule(parent: Node3D, r: float, h: float, pos: Vector3, col) -> MeshInstance3D:
+	var m := CapsuleMesh.new()
+	m.radius = r
+	m.height = h
+	m.radial_segments = 14
+	m.rings = 6
 	return mesh(parent, m, pos, col)
 
 
@@ -534,97 +673,124 @@ func in_farm(c: int, r: int) -> bool:
 	return Rect2i(6, 2, 22, 18).has_point(Vector2i(c, r)) or POND.grow(1).has_point(Vector2i(c, r))
 
 
+func blocked(x: float, z: float) -> bool:
+	# Wo kein Gras wachsen soll: Wege, Gebäude, Beete, Teich
+	var p := Vector2(x, z)
+	for r in PATHS:
+		if r.grow(0.1).has_point(p):
+			return true
+	for z2 in [HOUSE, MARKET, SL, GAR, POND]:
+		if Rect2(z2).grow(0.15).has_point(p):
+			return true
+	if Rect2(FC - .1, FR - .1, FW + .2, FH + .2).has_point(p):
+		return true
+	return x < .3 or z < .3 or x > C - .3 or z > R - .3
+
+
+# ---------------------------------------------------------------- Aufbau
+
 func build_world() -> void:
+	var fn := FastNoiseLite.new()
+	fn.seed = 7
+	fn.frequency = 0.02
+	fn.fractal_octaves = 4
+	var img := fn.get_seamless_image(256, 256)
+	img.generate_mipmaps()
+	noise_tex = ImageTexture.create_from_image(img)
+
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color("#4d9be6")
+	sky_mat.sky_horizon_color = Color("#cfe8f2")
+	sky_mat.ground_horizon_color = Color("#cfe8f2")
+	sky_mat.ground_bottom_color = Color("#6a9a55")
+	sky_mat.sun_angle_max = 20.0
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#a8dcf0")
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#ffffff")
-	env.ambient_light_energy = 0.3
+	env.ambient_light_color = Color("#b8d4e8")
+	env.ambient_light_energy = 0.45
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.tonemap_exposure = 1.0
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.glow_bloom = 0.0
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	env.glow_hdr_threshold = 1.2
+	env.fog_enabled = true
+	env.fog_light_color = Color("#cfe3ee")
+	env.fog_density = 0.0025
+	env.fog_sky_affect = 0.0
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 0.95
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-55, -30, 0)
-	sun.light_energy = 0.85
-	sun.light_color = Color("#fff4e0")
+	sun.rotation_degrees = Vector3(-48, -35, 0)
+	sun.light_energy = 1.1
+	sun.light_color = Color("#fff1d6")
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 40.0
+	sun.shadow_blur = 1.5
+	sun.shadow_opacity = 0.85
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 32.0
 	add_child(sun)
 
 	cam = Camera3D.new()
-	cam.fov = 42
+	cam.fov = 40
 	add_child(cam)
 	cam_focus = w3(P["pos"]) + Vector3(2, 0, 0)
 	_place_cam(1.0)
 
-	var world := Node3D.new()
-	add_child(world)
-	# Boden: große Wiese, Spielfeld im Schachbrettmuster
-	box(world, Vector3(C + 60, 0.2, R + 60), Vector3(C / 2.0, -0.11, R / 2.0), "#79bd57")
-	box(world, Vector3(C, 0.02, R), Vector3(C / 2.0, -0.01, R / 2.0), "#8fd16a")
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	var tile := BoxMesh.new()
-	tile.size = Vector3(1, 0.02, 1)
-	mm.mesh = tile
-	mm.instance_count = C * R / 2
-	var n := 0
-	for r in R:
-		for c in C:
-			if (r + c) % 2:
-				mm.set_instance_transform(n, Transform3D(Basis(), Vector3(c + .5, -0.005, r + .5)))
-				n += 1
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.material_override = mat("#86c962")
-	world.add_child(mmi)
+	world_root = Node3D.new()
+	add_child(world_root)
+	var world := world_root
+
+	# Boden: Wiese außen, Spielfeld etwas heller; Wege aus Erde
+	var outer := PlaneMesh.new()
+	outer.size = Vector2(C + 80, R + 80)
+	mesh(world, outer, Vector3(C / 2.0, -0.02, R / 2.0), smat(SH_GROUND, {"c1": Color("#4f8a34"), "c2": Color("#679f40"), "c3": Color("#3f7a2c"), "scale": 0.03}))
+	var inner := PlaneMesh.new()
+	inner.size = Vector2(C, R)
+	mesh(world, inner, Vector3(C / 2.0, 0, R / 2.0), smat(SH_GROUND, {"c1": Color("#5c9a3a"), "c2": Color("#7cb84a"), "c3": Color("#4d8a33")}))
+	var dirt := smat(SH_GROUND, {"c1": Color("#c9a26b"), "c2": Color("#e0c28c"), "c3": Color("#a9844f"), "scale": 0.25})
 	for p in PATHS:
-		box(world, Vector3(p.size.x, 0.03, p.size.y), Vector3(p.position.x + p.size.x / 2, 0.0, p.position.y + p.size.y / 2), "#e6c88c")
-	# Zaun um die Welt
-	for i in range(0, C + 1, 2):
-		for zz in [0.1, R - 0.1]:
-			cyl(world, .06, .06, .7, Vector3(i, .35, zz), "#a8794a", 6)
-	for i in range(0, R + 1, 2):
-		for xx in [0.1, C - 0.1]:
-			cyl(world, .06, .06, .7, Vector3(xx, .35, i), "#a8794a", 6)
-	for zz in [0.1, R - 0.1]:
-		box(world, Vector3(C, .07, .05), Vector3(C / 2.0, .5, zz), "#c99a62")
-		box(world, Vector3(C, .07, .05), Vector3(C / 2.0, .25, zz), "#c99a62")
-	for xx in [0.1, C - 0.1]:
-		box(world, Vector3(.05, .07, R), Vector3(xx, .5, R / 2.0), "#c99a62")
-		box(world, Vector3(.05, .07, R), Vector3(xx, .25, R / 2.0), "#c99a62")
+		box(world, Vector3(p.size.x, 0.03, p.size.y), Vector3(p.position.x + p.size.x / 2, 0.0, p.position.y + p.size.y / 2), dirt)
+		# Kiesel am Wegrand
+		for k in int(p.size.x + p.size.y) * 2:
+			var hk := hash(Vector3i(int(p.position.x * 10), int(p.position.y * 10), k))
+			var px: float = p.position.x + (hk % 1000) / 1000.0 * p.size.x
+			var pz: float = p.position.y + (hk / 1000 % 1000) / 1000.0 * p.size.y
+			sph(world, .03 + (hk % 3) * .01, Vector3(px, .03, pz), "#b9ab90", .6, 6)
 
-	# Teich
-	var pc := Vector3(POND.position.x + POND.size.x / 2.0, 0.01, POND.position.y + POND.size.y / 2.0)
-	var pond := cyl(world, 1.0, 1.0, 0.04, pc, "#5cb6e6", 28)
-	pond.scale = Vector3(POND.size.x / 2.0, 1, POND.size.y / 2.0)
-	var rim := cyl(world, 1.0, 1.0, 0.03, pc - Vector3(0, 0.01, 0), "#c8b98a", 28)
-	rim.scale = Vector3(POND.size.x / 2.0 + .25, 1, POND.size.y / 2.0 + .25)
-	sph(world, .18, pc + Vector3(-.6, .05, .2), "#3d9b4f", .4)
-	sph(world, .14, pc + Vector3(.7, .05, -.3), "#3d9b4f", .4)
+	_build_grass(world)
+	_build_flowers(world)
+	_build_fence(world)
+	_build_pond(world)
 
-	# Bäume, Blumen, Steine (fest verteilt, damit die Welt immer gleich aussieht)
+	# Bäume, Büsche, Steine
 	for r in R:
 		for c in C:
-			var h := hash(Vector2i(c, r)) % 23
 			if in_farm(c, r):
 				continue
+			var h := hash(Vector2i(c, r)) % 23
 			var border := c == 0 or r == 0 or c == C - 1 or r == R - 1
+			var pos := Vector3(c + .5 + (h % 5 - 2) * .08, 0, r + .5 + (h % 7 - 3) * .06)
 			if (border and (c + r) % 2 == 0) or h == 0 or h == 5:
-				tree(world, Vector3(c + .5, 0, r + .5), 0.8 + (h % 4) * 0.12, h % 3 == 0)
+				tree(world, pos, 0.85 + (h % 4) * 0.14, h % 3 == 0, h)
 			elif h == 9:
-				sph(world, .22, Vector3(c + .3, .06, r + .6), "#a7a7a0", .6)
-			elif h % 4 == 1:
-				for k in 3:
-					var fc: String = ["#ffffff", "#ffd84d", "#ff8fb1"][(h + k) % 3]
-					var hk := hash(Vector3i(c, r, k))
-					sph(world, .05, Vector3(c + .1 + (hk % 80) / 100.0, .05, r + .1 + (hk / 100 % 80) / 100.0), fc)
+				rock(world, pos, h)
+			elif h == 13 or h == 17:
+				bush(world, pos, h)
 	house(world)
 	market(world)
 	slaughter(world)
 	garage(world)
+	well(world, Vector3(7.2, 0, 9.3))
 
 	# Beete
 	for i in S["plots"].size():
@@ -634,99 +800,304 @@ func build_world() -> void:
 		world.add_child(root)
 		var soil := Node3D.new()
 		root.add_child(soil)
-		box(soil, Vector3(.88, .12, .88), Vector3(0, .06, 0), "#8a5a35")
-		for k in 3:
-			box(soil, Vector3(.7, .02, .05), Vector3(0, .125, -.24 + k * .24), "#76492a")
-		var lock := box(root, Vector3(.82, .02, .82), Vector3(0, .01, 0), Color(1, 1, 1, .3))
+		box(soil, Vector3(.8, .12, .8), Vector3(0, .06, 0), smat(SH_GROUND, {"c1": Color("#5e3b22"), "c2": Color("#7a4e2e"), "c3": Color("#4a2e1a"), "scale": 0.5, "furrows": 1.0}))
+		var wd := wood("#a8794a")
+		box(soil, Vector3(.92, .16, .06), Vector3(0, .08, -.43), wd)
+		box(soil, Vector3(.92, .16, .06), Vector3(0, .08, .43), wd)
+		box(soil, Vector3(.06, .16, .8), Vector3(-.43, .08, 0), wd)
+		box(soil, Vector3(.06, .16, .8), Vector3(.43, .08, 0), wd)
+		var lock := box(root, Vector3(.82, .02, .82), Vector3(0, .02, 0), Color(1, 1, 1, .25))
 		var holder := Node3D.new()
 		holder.position.y = .12
 		root.add_child(holder)
-		var bar_bg := box(root, Vector3(.72, .03, .07), Vector3(0, .14, .38), Color(0, 0, 0, .4))
-		var bar := box(root, Vector3(.72, .04, .07), Vector3(0, .15, .38), "#ffd36b")
-		var spark := sph(root, .06, Vector3(.32, .6, -.32), "#fff6a8")
-		var sm := StandardMaterial3D.new()
-		sm.albedo_color = Color("#fff6a8")
-		sm.emission_enabled = true
-		sm.emission = Color("#fff6a8")
-		sm.emission_energy_multiplier = 1.5
-		spark.material_override = sm
+		var bar_bg := box(root, Vector3(.72, .03, .07), Vector3(0, .17, .47), Color(0, 0, 0, .45))
+		var bar := box(root, Vector3(.72, .04, .07), Vector3(0, .18, .47), glow_mat("#ffd36b", 0.6))
+		var spark := sph(root, .06, Vector3(.3, .6, -.3), glow_mat("#fff6a8", 4.0), 1.0, 8)
 		spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		plot_nodes.append({"soil": soil, "lock": lock, "holder": holder, "kind": "", "produce": null, "pump": null, "bar_bg": bar_bg, "bar": bar, "spark": spark})
 
 	player_node = person(world, "#3d9b4f", "straw", true)
-	cursor = box(world, Vector3(.96, .02, .96), Vector3.ZERO, Color(1, 1, 1, .35))
-	target_mark = sph(world, .08, Vector3.ZERO, Color(1, 1, 1, .8))
+	player_dust = particles(player_node, Color("#d8c39a", .6), 10, 0.6, Vector3(0, 0.05, 0))
+	player_dust.direction = Vector3(0, 1, 0)
+	player_dust.spread = 60
+	player_dust.initial_velocity_min = 0.2
+	player_dust.initial_velocity_max = 0.5
+	player_dust.gravity = Vector3(0, -0.3, 0)
+	player_dust.emitting = false
+	cursor = box(world, Vector3(.96, .02, .96), Vector3.ZERO, Color(1, 1, 1, .28))
+	target_mark = cyl(world, .18, .18, .02, Vector3.ZERO, glow_mat("#ffffff", 1.2), 20)
 	target_mark.visible = false
+	for k in 7:
+		butterflies.append(butterfly(world, k))
 
 
-func tree(parent: Node3D, pos: Vector3, s: float, pine: bool) -> void:
+func _blade_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in 5:
+		var a := k * 1.3
+		var off := Vector3(cos(a * 2.1) * .07, 0, sin(a * 1.7) * .07)
+		var side := Vector3(cos(a), 0, sin(a)) * .025
+		var hgt := .18 + (k % 3) * .06
+		var tip := off + Vector3(sin(a) * .04, hgt, cos(a) * .04)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(off - side)
+		st.add_vertex(off + side)
+		st.add_vertex(tip)
+	return st.commit()
+
+
+func _build_grass(world: Node3D) -> void:
+	var pts: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	for k in 9000:
+		var x := rng.randf() * C
+		var z := rng.randf() * R
+		if not blocked(x, z):
+			pts.append(Vector3(x, 0, z))
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = _blade_mesh()
+	mm.instance_count = pts.size()
+	for i in pts.size():
+		var s := rng.randf_range(0.8, 1.4)
+		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s, s)), pts[i]))
+		mm.set_instance_color(i, Color("#8fd15a").lerp(Color("#c4e06a"), rng.randf() * 0.7))
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = smat(SH_GRASS, {"base_col": Color("#4f8f35")})
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	world.add_child(mmi)
+
+
+func _build_flowers(world: Node3D) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9
+	var pts: Array = []
+	for k in 900:
+		var x := rng.randf() * C
+		var z := rng.randf() * R
+		# Blumen wachsen in kleinen Gruppen
+		if not blocked(x, z) and noise_tex.get_image().get_pixel(int(x * 7) % 256, int(z * 7) % 256).r > 0.6:
+			pts.append(Vector3(x, 0, z))
+	var stem := CylinderMesh.new()
+	stem.top_radius = .008
+	stem.bottom_radius = .01
+	stem.height = .22
+	stem.radial_segments = 4
+	var head := SphereMesh.new()
+	head.radius = .045
+	head.height = .06
+	head.radial_segments = 8
+	head.rings = 4
+	var cols := [Color("#ffffff"), Color("#ffd84d"), Color("#ff8fb1"), Color("#b78cff"), Color("#ff6b5b")]
+	for part in [[stem, .11, false], [head, .23, true]]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = part[2]
+		mm.mesh = part[0]
+		mm.instance_count = pts.size()
+		for i in pts.size():
+			mm.set_instance_transform(i, Transform3D(Basis(), pts[i] + Vector3(0, part[1], 0)))
+			if part[2]:
+				mm.set_instance_color(i, cols[i % cols.size()])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		var m := StandardMaterial3D.new()
+		m.vertex_color_use_as_albedo = part[2]
+		m.albedo_color = Color.WHITE if part[2] else Color("#3d8a2f")
+		m.roughness = 0.7
+		mmi.material_override = m
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		world.add_child(mmi)
+
+
+func _build_fence(world: Node3D) -> void:
+	var wd := wood("#b5874f")
+	for i in range(0, C + 1, 2):
+		for zz in [0.1, R - 0.1]:
+			box(world, Vector3(.1, .75, .1), Vector3(i, .37, zz), wd)
+	for i in range(0, R + 1, 2):
+		for xx in [0.1, C - 0.1]:
+			box(world, Vector3(.1, .75, .1), Vector3(xx, .37, i), wd)
+	for zz in [0.1, R - 0.1]:
+		for yy in [.25, .55]:
+			box(world, Vector3(C, .08, .04), Vector3(C / 2.0, yy, zz), wd)
+	for xx in [0.1, C - 0.1]:
+		for yy in [.25, .55]:
+			box(world, Vector3(.04, .08, R), Vector3(xx, yy, R / 2.0), wd)
+
+
+func _build_pond(world: Node3D) -> void:
+	var pc := Vector3(POND.position.x + POND.size.x / 2.0, 0, POND.position.y + POND.size.y / 2.0)
+	var sx := POND.size.x / 2.0
+	var sz := POND.size.y / 2.0
+	var bed := cyl(world, 1.0, 1.0, 0.02, pc + Vector3(0, -0.005, 0), "#5c7a4a", 32)
+	bed.scale = Vector3(sx + .3, 1, sz + .3)
+	var water := cyl(world, 1.0, 1.0, 0.02, pc + Vector3(0, 0.02, 0), smat(SH_WATER, {}), 32)
+	water.scale = Vector3(sx, 1, sz)
+	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Ufersteine, Schilf, Seerosen
+	for k in 18:
+		var a := TAU * k / 18.0
+		var hk := hash(k * 31)
+		var s := sph(world, .1 + (hk % 4) * .03, pc + Vector3(cos(a) * (sx + .2), .02, sin(a) * (sz + .2)), "#9a9a92" if k % 2 else "#b4b0a4", .55, 8)
+		s.rotation.y = a
+	for k in 9:
+		var a := 2.2 + k * .18
+		var base := pc + Vector3(cos(a) * (sx - .15), 0, sin(a) * (sz - .15))
+		cyl(world, .015, .02, .6 + (k % 3) * .15, base + Vector3((k % 3) * .05, .3, 0), "#5b8a3a", 5)
+		capsule(world, .03, .14, base + Vector3((k % 3) * .05, .62 + (k % 3) * .08, 0), "#7a5232")
+	for k in 4:
+		var lp := pc + Vector3(-1.0 + k * .6, .035, -.3 + (k % 2) * .6)
+		cyl(world, .16, .16, .01, lp, "#3f9a45", 12)
+		if k % 2 == 0:
+			sph(world, .05, lp + Vector3(0, .03, 0), "#ffb6d0", .7, 8)
+
+
+func tree(parent: Node3D, pos: Vector3, s: float, pine: bool, h: int) -> void:
 	var t := Node3D.new()
 	t.position = pos
 	t.scale = Vector3.ONE * s
-	t.rotation.y = pos.x * 1.7
+	t.rotation.y = h * 0.7
 	parent.add_child(t)
-	cyl(t, .1, .14, .6, Vector3(0, .3, 0), "#8a5a35", 8)
+	cyl(t, .08, .14, .8, Vector3(0, .4, 0), wood("#7a5030"), 8)
+	var greens := ["#3d8f3f", "#4aa24a", "#2f7a3a", "#5aae4a"]
 	if pine:
-		cyl(t, 0, .55, .9, Vector3(0, .9, 0), "#2f8a43", 10)
-		cyl(t, 0, .42, .75, Vector3(0, 1.35, 0), "#3d9b4f", 10)
+		for k in 3:
+			cyl(t, 0, .6 - k * .14, .65, Vector3(0, .75 + k * .38, 0), leaves(greens[(h + k) % 2 + 2]), 10)
 	else:
-		sph(t, .5, Vector3(0, 1.0, 0), "#3d9b4f")
-		sph(t, .32, Vector3(-.22, 1.3, .15), "#4fb35f")
-		sph(t, .28, Vector3(.25, 1.2, -.1), "#47a957")
+		sph(t, .52, Vector3(0, 1.15, 0), leaves(greens[h % 4]))
+		sph(t, .36, Vector3(-.28, 1.35, .15), leaves(greens[(h + 1) % 4]))
+		sph(t, .32, Vector3(.3, 1.3, -.12), leaves(greens[(h + 2) % 4]))
+		sph(t, .3, Vector3(.05, 1.6, .05), leaves(greens[(h + 3) % 4]))
+		if h % 4 == 0:
+			for k in 4:
+				sph(t, .05, Vector3(cos(k * 1.6) * .45, 1.0 + k * .1, sin(k * 1.6) * .45), "#e0423a", 1.0, 8)
+
+
+func bush(parent: Node3D, pos: Vector3, h: int) -> void:
+	for k in 3:
+		sph(parent, .22 - k * .03, pos + Vector3(cos(k * 2.1) * .15, .16, sin(k * 2.1) * .15), leaves("#3f8f3a" if k % 2 else "#4ea445"), .85, 12)
+	if h == 13:
+		for k in 5:
+			sph(parent, .035, pos + Vector3(cos(k * 1.3) * .2, .3, sin(k * 1.3) * .2), "#ffffff", 1.0, 6)
+
+
+func rock(parent: Node3D, pos: Vector3, h: int) -> void:
+	var r := sph(parent, .28, pos + Vector3(0, .06, 0), smat(SH_GROUND, {"c1": Color("#8d8d86"), "c2": Color("#a9a8a0"), "c3": Color("#6f6f68"), "scale": 1.5}), .6, 10)
+	r.scale = Vector3(1.2, 1, .9)
+	r.rotation.y = h
+	sph(parent, .14, pos + Vector3(.3, .03, .15), "#9b9a92", .6, 8)
 
 
 func house(parent: Node3D) -> void:
 	var o := Vector3(HOUSE.position.x + 1.5, 0, HOUSE.position.y + 1.6)
-	box(parent, Vector3(2.6, 1.3, 1.9), o + Vector3(0, .65, 0), "#f4e3c3")
-	var rf := roof(parent, Vector3(2.9, 1.0, 2.2), o + Vector3(0, 1.8, 0), "#d9534f")
+	var wall := smat(SH_GROUND, {"c1": Color("#f1dfbd"), "c2": Color("#f8ead0"), "c3": Color("#e6d0a8"), "scale": 0.8})
+	box(parent, Vector3(2.7, .25, 2.0), o + Vector3(0, .12, 0), "#a59c8c")
+	box(parent, Vector3(2.6, 1.3, 1.9), o + Vector3(0, .9, 0), wall)
+	var beam := wood("#6b4426")
+	for x in [-1.28, 1.28]:
+		box(parent, Vector3(.1, 1.3, .1), o + Vector3(x, .9, .96), beam)
+	box(parent, Vector3(2.66, .1, .1), o + Vector3(0, 1.52, .96), beam)
+	var rf := roof(parent, Vector3(3.1, 1.1, 2.35), o + Vector3(0, 2.1, 0), smat(SH_PATTERN, {"albedo": Color("#c8463c"), "mode": 1}))
 	rf.rotation.y = 0
-	box(parent, Vector3(.5, .85, .06), o + Vector3(0, .43, .96), "#8a5a35")
-	box(parent, Vector3(.5, .4, .06), o + Vector3(-.8, .8, .96), "#9fd8ff")
-	box(parent, Vector3(.5, .4, .06), o + Vector3(.8, .8, .96), "#9fd8ff")
-	box(parent, Vector3(.3, .6, .3), o + Vector3(.7, 2.0, -.3), "#b5523b")
+	box(parent, Vector3(.35, .8, .35), o + Vector3(.75, 2.4, -.35), "#9c4a38")
+	box(parent, Vector3(.42, .08, .42), o + Vector3(.75, 2.82, -.35), "#7c3a2c")
+	# Tür, Fenster mit Läden, Blumenkästen, Vordach
+	box(parent, Vector3(.55, .95, .06), o + Vector3(0, .72, .97), wood("#7a4a28"))
+	sph(parent, .03, o + Vector3(.18, .72, 1.01), "#e2c35a", 1.0, 6)
+	for x in [-.85, .85]:
+		box(parent, Vector3(.55, .45, .04), o + Vector3(x, 1.0, .97), glow_mat("#bfe6ff", 0.25))
+		box(parent, Vector3(.6, .05, .06), o + Vector3(x, 1.0, .99), "#ffffff")
+		box(parent, Vector3(.05, .5, .06), o + Vector3(x, 1.0, .99), "#ffffff")
+		for sx in [-.36, .36]:
+			box(parent, Vector3(.14, .5, .04), o + Vector3(x + sx, 1.0, .98), "#3f7fbf")
+		box(parent, Vector3(.6, .12, .14), o + Vector3(x, .72, 1.03), wood("#8a5a35"))
+		for k in 4:
+			sph(parent, .045, o + Vector3(x - .2 + k * .13, .82, 1.04), ["#ff6b8b", "#ffd84d", "#ffffff", "#ff8a3d"][k], 1.0, 6)
+	var porch := box(parent, Vector3(1.0, .05, .5), o + Vector3(0, 1.32, 1.2), wood("#8a5a35"))
+	porch.rotation.x = 0.25
+	box(parent, Vector3(.9, .06, .5), o + Vector3(0, .03, 1.25), "#b9ab90")
+	particles_smoke(parent, o + Vector3(.75, 2.9, -.35))
 
 
 func market(parent: Node3D) -> void:
 	var o := Vector3(MARKET.position.x + 1, 0, MARKET.position.y + 1)
-	box(parent, Vector3(1.7, .7, .8), o + Vector3(0, .35, .1), "#b07a45")
-	for x in [-.8, .8]:
-		for z in [-.35, .45]:
-			box(parent, Vector3(.08, 1.5, .08), o + Vector3(x, .75, z), "#8a5a35")
-	for i in 5:
-		var st := box(parent, Vector3(1.8 / 5, .06, 1.1), o + Vector3(-.72 + i * .36, 1.5, .05), "#ffffff" if i % 2 else "#e8553d")
-		st.rotation.x = -0.2
-	sph(parent, .14, o + Vector3(-.4, .82, .2), "#ff7a1a")
-	sph(parent, .14, o + Vector3(-.1, .82, .25), "#ff8f3a")
-	sph(parent, .2, o + Vector3(.35, .86, .2), "#f39c12")
-	label3d(parent, "Markt", o + Vector3(0, 2.0, .2), 44)
+	var wd := wood("#b07a45")
+	box(parent, Vector3(1.7, .7, .8), o + Vector3(0, .35, .1), wd)
+	box(parent, Vector3(1.8, .06, .9), o + Vector3(0, .72, .1), wood("#8a5a35"))
+	for x in [-.82, .82]:
+		for z in [-.3, .5]:
+			box(parent, Vector3(.08, 1.6, .08), o + Vector3(x, .8, z), wood("#7a4a28"))
+	for i in 6:
+		var st := box(parent, Vector3(1.9 / 6, .05, 1.15), o + Vector3(-.79 + i * .316, 1.62, .1), "#ffffff" if i % 2 else "#e8553d")
+		st.rotation.x = -0.22
+	for i in 6:
+		var fl := box(parent, Vector3(1.9 / 6 - .02, .14, .02), o + Vector3(-.79 + i * .316, 1.47, .72), "#e8553d" if i % 2 else "#ffffff")
+		fl.rotation.x = 0.1
+	# Kisten mit Gemüse
+	for k in 3:
+		var cx := -.5 + k * .5
+		box(parent, Vector3(.4, .16, .3), o + Vector3(cx, .83, .15), wood("#c99a62"))
+		var col: String = ["#ff7a1a", "#f39c12", "#f7e6ea"][k]
+		for j in 4:
+			sph(parent, .08 if k != 1 else .1, o + Vector3(cx - .1 + (j % 2) * .2, .94, .1 + (j / 2) * .1), col, .9, 10)
+	box(parent, Vector3(.4, .3, .3), o + Vector3(-1.0, .15, .6), wood("#c99a62"))
+	box(parent, Vector3(.35, .3, .3), o + Vector3(1.05, .15, .55), wood("#c99a62"))
+	label3d(parent, "Markt", o + Vector3(0, 2.15, .2), 44)
 
 
 func slaughter(parent: Node3D) -> void:
 	var o := Vector3(SL.position.x + 1, 0, SL.position.y + 1)
 	sl_locked = Node3D.new()
 	parent.add_child(sl_locked)
-	box(sl_locked, Vector3(1.8, .02, 1.8), o, Color(1, 1, 1, .3))
-	box(sl_locked, Vector3(.08, 1.1, .08), o + Vector3(0, .55, 0), "#8a5a35")
-	box(sl_locked, Vector3(1.2, .45, .06), o + Vector3(0, 1.05, .05), "#c99a62")
-	label3d(sl_locked, "Schlachtstätte\n60 €", o + Vector3(0, 1.1, .2), 34)
+	box(sl_locked, Vector3(1.8, .02, 1.8), o + Vector3(0, .01, 0), Color(1, 1, 1, .25))
+	box(sl_locked, Vector3(.1, 1.1, .1), o + Vector3(0, .55, 0), wood("#7a4a28"))
+	box(sl_locked, Vector3(1.25, .5, .06), o + Vector3(0, 1.05, .06), wood("#c99a62"))
+	label3d(sl_locked, "Schlachtstätte\n60 €", o + Vector3(0, 1.1, .25), 34)
 	sl_built = Node3D.new()
 	parent.add_child(sl_built)
-	box(sl_built, Vector3(1.6, 1.0, 1.4), o + Vector3(0, .5, 0), "#f6f6f2")
-	roof(sl_built, Vector3(1.85, .7, 1.6), o + Vector3(0, 1.35, 0), "#b5523b")
-	box(sl_built, Vector3(.5, .7, .06), o + Vector3(0, .35, .71), "#8a5a35")
-	sph(sl_built, .28, o + Vector3(0, .82, .74), "#d9534f", .5)
-	sph(sl_built, .07, o + Vector3(-.3, .82, .74), "#b33d39")
-	sph(sl_built, .07, o + Vector3(.3, .82, .74), "#b33d39")
-	sl_label = label3d(sl_built, "", o + Vector3(0, 2.1, 0), 34)
-	sl_bar_bg = box(sl_built, Vector3(1.5, .05, .1), o + Vector3(0, .03, .95), Color(0, 0, 0, .35))
-	sl_bar = box(sl_built, Vector3(1.5, .06, .1), o + Vector3(0, .04, .95), "#ff7a1a")
+	box(sl_built, Vector3(1.7, .15, 1.5), o + Vector3(0, .07, 0), "#a59c8c")
+	box(sl_built, Vector3(1.6, 1.0, 1.4), o + Vector3(0, .65, 0), "#f6f4ee")
+	var beam := wood("#5e3a22")
+	for x in [-.78, 0.0, .78]:
+		box(sl_built, Vector3(.08, 1.0, .08), o + Vector3(x, .65, .71), beam)
+	box(sl_built, Vector3(1.62, .08, .08), o + Vector3(0, 1.1, .71), beam)
+	var d1 := box(sl_built, Vector3(.08, .7, .08), o + Vector3(-.4, .7, .71), beam)
+	d1.rotation.z = .6
+	roof(sl_built, Vector3(1.95, .75, 1.7), o + Vector3(0, 1.52, 0), smat(SH_PATTERN, {"albedo": Color("#8e4a35"), "mode": 1}))
+	box(sl_built, Vector3(.5, .75, .06), o + Vector3(.35, .52, .72), wood("#7a4a28"))
+	var sign := sph(sl_built, .26, o + Vector3(-.35, 1.32, .8), "#d9534f", .55, 12)
+	sign.scale = Vector3(1.2, 1, .4)
+	sph(sl_built, .07, o + Vector3(-.62, 1.32, .82), "#f4efe6", 1.0, 8)
+	sl_label = label3d(sl_built, "", o + Vector3(0, 2.3, 0), 34)
+	sl_bar_bg = box(sl_built, Vector3(1.5, .05, .1), o + Vector3(0, .17, .95), Color(0, 0, 0, .4))
+	sl_bar = box(sl_built, Vector3(1.5, .06, .1), o + Vector3(0, .18, .95), glow_mat("#ff7a1a", 0.8))
 
 
 func garage(parent: Node3D) -> void:
 	var o := Vector3(GAR.position.x + 1, 0, GAR.position.y + 1)
-	box(parent, Vector3(1.9, .05, 1.9), o + Vector3(0, .025, 0), "#c9c3b5")
-	for i in 3:
-		box(parent, Vector3(1.6, .01, .04), o + Vector3(0, .055, -.5 + i * .5), "#b0a998")
+	box(parent, Vector3(1.9, .05, 1.9), o + Vector3(0, .025, 0), smat(SH_GROUND, {"c1": Color("#b9b4a8"), "c2": Color("#cfcabe"), "c3": Color("#a6a194"), "scale": 0.6}))
+	var wd := wood("#8a5a35")
+	for x in [-.9, .9]:
+		box(parent, Vector3(.1, 1.3, .1), o + Vector3(x, .65, -.9), wd)
+	var rf := box(parent, Vector3(2.0, .06, 1.0), o + Vector3(0, 1.32, -.55), smat(SH_PATTERN, {"albedo": Color("#6f7f8f"), "mode": 1}))
+	rf.rotation.x = 0.35
+	box(parent, Vector3(.5, .4, .3), o + Vector3(-.6, .2, -.75), "#c0392b")
+	cyl(parent, .15, .15, .4, o + Vector3(.65, .2, -.75), "#4f6f8f", 10)
+
+
+func well(parent: Node3D, o: Vector3) -> void:
+	cyl(parent, .4, .42, .5, o + Vector3(0, .25, 0), smat(SH_GROUND, {"c1": Color("#8d8d86"), "c2": Color("#b0afa6"), "c3": Color("#77766f"), "scale": 2.0}), 14)
+	cyl(parent, .32, .32, .02, o + Vector3(0, .45, 0), smat(SH_WATER, {}), 14)
+	for x in [-.36, .36]:
+		box(parent, Vector3(.07, .9, .07), o + Vector3(x, .85, 0), wood("#7a4a28"))
+	roof(parent, Vector3(1.0, .35, .8), o + Vector3(0, 1.45, 0), smat(SH_PATTERN, {"albedo": Color("#b5523b"), "mode": 1}))
+	var crank := cyl(parent, .05, .05, .7, o + Vector3(0, 1.1, 0), wood("#a8794a"), 8)
+	crank.rotation.z = PI / 2
 
 
 func person(parent: Node3D, shirt: String, hat: String, apron: bool) -> Node3D:
@@ -736,25 +1107,41 @@ func person(parent: Node3D, shirt: String, hat: String, apron: bool) -> Node3D:
 	b.name = "body"
 	root.add_child(b)
 	for x in [-.08, .08]:
-		cyl(b, .06, .06, .24, Vector3(x, .12, 0), "#3b4a6b", 8)
-	var cap := CapsuleMesh.new()
-	cap.radius = .19
-	cap.height = .56
-	mesh(b, cap, Vector3(0, .5, 0), shirt)
+		var leg := Node3D.new()
+		leg.name = "legL" if x < 0 else "legR"
+		leg.position = Vector3(x, .26, 0)
+		b.add_child(leg)
+		cyl(leg, .055, .05, .24, Vector3(0, -.12, 0), "#3b4a6b", 8)
+		box(leg, Vector3(.1, .06, .16), Vector3(0, -.24, .03), "#5a3a22")
+	capsule(b, .18, .52, Vector3(0, .52, 0), shirt)
+	box(b, Vector3(.38, .05, .3), Vector3(0, .3, 0), "#6b4a2b")
 	if apron:
-		box(b, Vector3(.3, .34, .03), Vector3(0, .47, .18), "#ffffff")
-		box(b, Vector3(.31, .04, .035), Vector3(0, .52, .18), "#e8553d")
-		box(b, Vector3(.31, .04, .035), Vector3(0, .42, .18), "#e8553d")
-	sph(b, .18, Vector3(0, .93, 0), "#f6c9a0")
-	sph(b, .025, Vector3(-.07, .96, .16), "#222222")
-	sph(b, .025, Vector3(.07, .96, .16), "#222222")
+		box(b, Vector3(.28, .34, .03), Vector3(0, .47, .17), "#ffffff")
+		box(b, Vector3(.29, .03, .035), Vector3(0, .5, .175), "#e8553d")
+		box(b, Vector3(.29, .03, .035), Vector3(0, .42, .175), "#e8553d")
+	for x in [-.22, .22]:
+		var arm := Node3D.new()
+		arm.name = "armL" if x < 0 else "armR"
+		arm.position = Vector3(x, .7, 0)
+		b.add_child(arm)
+		capsule(arm, .055, .34, Vector3(0, -.14, 0), shirt)
+		sph(arm, .05, Vector3(0, -.31, 0), "#f2c29a", 1.0, 8)
+	sph(b, .19, Vector3(0, .95, 0), "#f6c9a0")
+	sph(b, .035, Vector3(0, .93, .19), "#eab08a", 1.0, 8)
+	for x in [-.07, .07]:
+		sph(b, .028, Vector3(x, .98, .16), "#222222", 1.0, 6)
+		sph(b, .03, Vector3(x * 1.6, .9, .15), "#ffb3a0", .6, 6)
+	for x in [-.18, .18]:
+		sph(b, .04, Vector3(x, .95, 0), "#eab08a", 1.0, 6)
 	if hat == "straw":
-		cyl(b, .32, .32, .03, Vector3(0, 1.05, 0), "#f2cd5c", 18)
-		cyl(b, .14, .16, .16, Vector3(0, 1.13, 0), "#f2cd5c")
-		cyl(b, .165, .165, .04, Vector3(0, 1.08, 0), "#d9534f")
+		sph(b, .19, Vector3(0, 1.0, -.03), "#6b4024", .8)
+		cyl(b, .34, .34, .025, Vector3(0, 1.08, 0), "#f2cd5c", 20)
+		cyl(b, .15, .17, .17, Vector3(0, 1.17, 0), "#f2cd5c")
+		cyl(b, .172, .172, .04, Vector3(0, 1.11, 0), "#d9534f")
 	else:
-		sph(b, .19, Vector3(0, 1.0, 0), "#2e86de", .7)
-		box(b, Vector3(.22, .03, .16), Vector3(0, 1.0, .2), "#2e86de")
+		sph(b, .2, Vector3(0, 1.02, 0), "#2e86de", .75)
+		box(b, Vector3(.24, .03, .17), Vector3(0, 1.01, .2), "#2e86de")
+		sph(b, .035, Vector3(0, 1.17, 0), "#ffffff", 1.0, 6)
 	return root
 
 
@@ -764,19 +1151,113 @@ func machine(parent: Node3D, type: String) -> Node3D:
 	var b := Node3D.new()
 	b.name = "body"
 	root.add_child(b)
-	var col := "#e8553d" if type == "ernter" else "#2e86de"
-	box(b, Vector3(.5, .3, .7), Vector3(0, .32, 0), col)
-	box(b, Vector3(.36, .28, .3), Vector3(0, .6, -.08), "#bfe6ff")
-	box(b, Vector3(.4, .04, .34), Vector3(0, .76, -.08), col)
-	for x in [-.29, .29]:
-		for z in [-.22, .22]:
-			var w := cyl(b, .15, .15, .1, Vector3(x, .15, z), "#333333", 12)
+	var col := "#d84432" if type == "ernter" else "#2e78c8"
+	box(b, Vector3(.5, .28, .72), Vector3(0, .34, 0), col)
+	box(b, Vector3(.44, .18, .3), Vector3(0, .5, .2), col)
+	box(b, Vector3(.38, .3, .32), Vector3(0, .63, -.1), glow_mat("#bfe6ff", 0.2))
+	for x in [-.19, .19]:
+		box(b, Vector3(.03, .32, .03), Vector3(x, .64, .06), "#333333")
+	box(b, Vector3(.44, .04, .38), Vector3(0, .8, -.1), col)
+	cyl(b, .03, .03, .28, Vector3(.16, .72, .25), "#444444", 6)
+	for z in [-.2, .22]:
+		var r := .17 if z < 0 else .12
+		for x in [-.3, .3]:
+			var w := cyl(b, r, r, .12, Vector3(x, r, z), "#2b2b2b", 14)
 			w.rotation.z = PI / 2
+			var hub := cyl(b, r * .5, r * .5, .13, Vector3(x, r, z), "#ffd36b", 10)
+			hub.rotation.z = PI / 2
+	sph(b, .04, Vector3(-.15, .4, .37), glow_mat("#fff6c8", 2.0), 1.0, 6)
+	sph(b, .04, Vector3(.15, .4, .37), glow_mat("#fff6c8", 2.0), 1.0, 6)
 	if type == "ernter":
-		box(b, Vector3(.75, .16, .12), Vector3(0, .2, .42), "#ffd36b")
+		box(b, Vector3(.85, .14, .14), Vector3(0, .2, .48), "#ffd36b")
+		for k in 5:
+			box(b, Vector3(.03, .12, .08), Vector3(-.36 + k * .18, .14, .56), "#999999")
 	else:
-		box(b, Vector3(.34, .22, .22), Vector3(0, .58, .25), "#8a5a35")
+		box(b, Vector3(.36, .24, .24), Vector3(0, .62, -.42), wood("#8a5a35"))
+		for k in 3:
+			cyl(b, .02, .02, .14, Vector3(-.12 + k * .12, .1, -.42), "#777777", 6)
+	var smoke := particles(b, Color(.4, .4, .4, .45), 6, 1.2, Vector3(.16, .88, .25))
+	smoke.direction = Vector3(0, 1, 0)
+	smoke.spread = 15
+	smoke.initial_velocity_min = .3
+	smoke.initial_velocity_max = .5
+	smoke.gravity = Vector3(0, .1, 0)
 	return root
+
+
+func butterfly(parent: Node3D, k: int) -> Dictionary:
+	var root := Node3D.new()
+	parent.add_child(root)
+	var col: String = ["#ffd84d", "#ffffff", "#ff8fb1", "#8fd0ff"][k % 4]
+	var wings := []
+	for s in [-1, 1]:
+		var w := Node3D.new()
+		root.add_child(w)
+		var wm := box(w, Vector3(.1, .005, .08), Vector3(s * .05, 0, 0), col)
+		wm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		wings.append(w)
+	box(root, Vector3(.015, .015, .07), Vector3.ZERO, "#333333")
+	var c := Vector3(3 + (k * 37) % 30, 0, 2 + (k * 53) % 20)
+	return {"node": root, "wings": wings, "center": c, "phase": k * 1.7}
+
+
+func particles(parent: Node3D, col: Color, amount: int, life: float, pos: Vector3) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	var m := SphereMesh.new()
+	m.radius = .04
+	m.height = .08
+	m.radial_segments = 6
+	m.rings = 3
+	var sm := StandardMaterial3D.new()
+	sm.albedo_color = col
+	sm.vertex_color_use_as_albedo = true
+	if col.a < 1.0:
+		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if col.a < 1.0 else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	m.material = sm
+	p.mesh = m
+	p.amount = amount
+	p.lifetime = life
+	p.position = pos
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var g := Gradient.new()
+	g.set_color(0, Color(col, col.a))
+	g.set_color(1, Color(col, 0.0))
+	p.color_ramp = g
+	var curve := Curve.new()
+	curve.add_point(Vector2(0, 0.6))
+	curve.add_point(Vector2(1, 1.4))
+	p.scale_amount_curve = curve
+	parent.add_child(p)
+	return p
+
+
+func particles_smoke(parent: Node3D, pos: Vector3) -> void:
+	var p := particles(parent, Color(0.92, 0.92, 0.92, 0.55), 14, 3.0, pos)
+	p.direction = Vector3(0.3, 1, 0)
+	p.spread = 12
+	p.initial_velocity_min = .25
+	p.initial_velocity_max = .4
+	p.gravity = Vector3(0.12, 0.05, 0)
+	p.scale_amount_min = 1.5
+	p.scale_amount_max = 2.5
+
+
+func fx_burst(pos3: Vector3, col: Color, n := 14, speed := 2.2) -> void:
+	if world_root == null:
+		return
+	var p := particles(world_root, col, n, 0.9, pos3)
+	p.one_shot = true
+	p.explosiveness = 0.95
+	p.direction = Vector3(0, 1, 0)
+	p.spread = 55
+	p.initial_velocity_min = speed * .6
+	p.initial_velocity_max = speed
+	p.gravity = Vector3(0, -6, 0)
+	p.scale_amount_min = .8
+	p.scale_amount_max = 1.4
+	p.emitting = true
+	get_tree().create_timer(1.5).timeout.connect(p.queue_free)
 
 
 func build_crop(i: int, kind: String) -> void:
@@ -790,22 +1271,44 @@ func build_crop(i: int, kind: String) -> void:
 	if kind == "":
 		return
 	var leaf := "#2f8a43" if kind == "ruebe" else "#3d9b4f"
-	var lh := .35 if kind == "kuerbis" else .5
-	for a in [-.45, 0.0, .45]:
-		var l := box(h, Vector3(.05, lh, .05), Vector3(sin(a) * lh * .4, lh / 2, 0), leaf)
-		l.rotation.z = -a
+	var lh := .3 if kind == "kuerbis" else .45
+	var count := 5 if kind != "kuerbis" else 4
+	for k in count:
+		var a := TAU * k / count
+		var l := Node3D.new()
+		h.add_child(l)
+		l.rotation = Vector3(.35, a, 0)
+		if kind == "karotte":
+			for j in 3:
+				sph(l, .05, Vector3(0, lh * (.35 + j * .25), .04 + j * .02), leaves(leaf), 1.0, 6)
+			cyl(l, .01, .015, lh, Vector3(0, lh / 2, 0), leaf, 5)
+		elif kind == "kuerbis":
+			var lf := cyl(l, .14, .14, .02, Vector3(0, .12, .2), leaves("#4f9a3a"), 8)
+			lf.rotation.x = .4
+		else:
+			var lf := sph(l, .07, Vector3(0, lh * .55, .03), leaves(leaf), 2.5, 8)
+			lf.scale = Vector3(1, 1, .35)
 	match kind:
 		"karotte":
-			var c := cyl(h, .13, 0, .3, Vector3(0, -.06, 0), "#ff7a1a", 10)
+			var c := Node3D.new()
+			h.add_child(c)
+			cyl(c, .1, .01, .3, Vector3(0, -.08, 0), "#ff7a1a", 10)
+			sph(c, .1, Vector3(0, .06, 0), "#ff8a2a", .4, 10)
 			e["produce"] = c
 		"kuerbis":
-			var pmp := sph(h, .25, Vector3(.05, .18, .1), "#9cc95a", .8)
+			var pmp := Node3D.new()
+			pmp.position = Vector3(.03, .16, .06)
+			h.add_child(pmp)
+			for k in 5:
+				var seg := sph(pmp, .17, Vector3(cos(TAU * k / 5) * .08, 0, sin(TAU * k / 5) * .08), "#9cc95a", .85, 12)
+				seg.name = "seg%d" % k
+			cyl(pmp, .02, .03, .1, Vector3(0, .15, 0), "#5a7a2a", 6)
 			e["pump"] = pmp
 		_:
 			var beet := Node3D.new()
 			h.add_child(beet)
-			sph(beet, .17, Vector3(0, .1, 0), "#f7e6ea")
-			sph(beet, .17, Vector3(0, .18, 0), "#d97a9a", .4)
+			sph(beet, .16, Vector3(0, .06, 0), "#f7e6ea", 1.1, 12)
+			sph(beet, .15, Vector3(0, .16, 0), "#d97a9a", .45, 12)
 			e["produce"] = beet
 
 
@@ -817,16 +1320,32 @@ func _place_cam(k: float) -> void:
 	var d := tgt - cam_focus
 	var want := tgt - Vector3(clampf(d.x, -3.0, 3.0), 0, clampf(d.z, -2.0, 2.0))
 	cam_focus = cam_focus.lerp(want, k)
-	# Die Kamera blickt von schräg oben; das Bild wird nach links verschoben, weil rechts der Laden steht.
 	var look := cam_focus + Vector3(2.2, 0, 0)
-	cam.position = look + Vector3(0, 12.5, 9.5)
-	cam.look_at(look, Vector3.UP)
+	cam.position = look + Vector3(0, 11.0, 9.5)
+	cam.look_at(look + Vector3(0, .5, 0), Vector3.UP)
 
 
 func _orient(node: Node3D, o: Dictionary, dt: float) -> void:
 	var d: Vector2 = o.get("dir", Vector2(0, 1))
 	var want := atan2(d.x, d.y)
 	node.rotation.y = lerp_angle(node.rotation.y, want, minf(1.0, dt * 12))
+
+
+func _animate_person(node: Node3D, walk: float, moving: bool, working: bool, t: float) -> void:
+	var b: Node3D = node.get_node("body")
+	var sw := sin(walk * 11) * (0.7 if moving else 0.0)
+	b.position.y = absf(sin(walk * 11)) * .04 if moving else 0.0
+	b.get_node("legL").rotation.x = sw
+	b.get_node("legR").rotation.x = -sw
+	if working:
+		b.get_node("armL").rotation.x = -1.0 + sin(t * 18) * .4
+		b.get_node("armR").rotation.x = -1.0 - sin(t * 18) * .4
+	else:
+		b.get_node("armL").rotation.x = -sw
+		b.get_node("armR").rotation.x = sw
+
+
+var _last_walk := {}
 
 
 func sync_world(dt: float) -> void:
@@ -845,12 +1364,16 @@ func sync_world(dt: float) -> void:
 		var h: Node3D = e["holder"]
 		h.visible = has
 		if has:
-			h.scale = Vector3.ONE * (0.3 + 0.7 * g)
-			h.position.y = .12 + (absf(sin(t * 5 + i)) * .03 if rp else 0.0)
+			h.scale = Vector3.ONE * (0.25 + 0.75 * g)
+			h.rotation.z = sin(t * 1.5 + i) * .04
+			h.position.y = .12 + (absf(sin(t * 4 + i)) * .025 if rp else 0.0)
 			if e["produce"] != null:
-				e["produce"].visible = rp
+				e["produce"].visible = g > .6
 			if e["pump"] != null:
-				e["pump"].material_override = mat("#f39c12" if rp else "#9cc95a")
+				var pc: Color = Color("#9cc95a").lerp(Color("#f39c12"), clampf((g - .5) * 2.0, 0.0, 1.0))
+				var m := mat(Color(snappedf(pc.r, .05), snappedf(pc.g, .05), snappedf(pc.b, .05)))
+				for k in 5:
+					e["pump"].get_node("seg%d" % k).material_override = m
 		e["bar_bg"].visible = has and not rp
 		e["bar"].visible = has and not rp
 		if has and not rp:
@@ -859,8 +1382,8 @@ func sync_world(dt: float) -> void:
 			bar.position.x = -.36 * (1 - bar.scale.x)
 		e["spark"].visible = rp
 		if rp:
-			e["spark"].position.y = .55 + sin(t * 4 + i) * .08
-			e["spark"].scale = Vector3.ONE * (0.7 + 0.5 * absf(sin(t * 6 + i)))
+			e["spark"].position.y = .6 + sin(t * 4 + i) * .08
+			e["spark"].scale = Vector3.ONE * (0.6 + 0.6 * absf(sin(t * 6 + i)))
 
 	# Schlachtstätte
 	var built := own("schlacht") > 0
@@ -878,36 +1401,54 @@ func sync_world(dt: float) -> void:
 	# Figuren
 	player_node.position = w3(P["pos"])
 	_orient(player_node, P, dt)
-	player_node.get_node("body").position.y = absf(sin(P["walk"] * 12)) * .05
+	var moving: bool = _last_walk.get("p", 0.0) != P["walk"]
+	_last_walk["p"] = P["walk"]
+	_animate_person(player_node, P["walk"], moving, false, t)
+	player_dust.emitting = moving
 	while bot_nodes.size() > bots.size():
 		bot_nodes.pop_back().queue_free()
 	while bot_nodes.size() < bots.size():
 		var b: Dictionary = bots[bot_nodes.size()]
-		var parent := player_node.get_parent()
-		bot_nodes.append(person(parent, "#2e86de", "cap", false) if b["type"] == "helfer" else machine(parent, b["type"]))
+		bot_nodes.append(person(world_root, "#2e86de", "cap", false) if b["type"] == "helfer" else machine(world_root, b["type"]))
 	for j in bots.size():
 		var b: Dictionary = bots[j]
 		var nd: Node3D = bot_nodes[j]
 		nd.position = w3(b["pos"])
 		_orient(nd, b, dt)
-		var body: Node3D = nd.get_node("body")
+		var bm: bool = _last_walk.get(j, 0.0) != b["walk"]
+		_last_walk[j] = b["walk"]
 		if b["type"] == "helfer":
-			body.position.y = absf(sin(b["walk"] * 12)) * .05
+			_animate_person(nd, b["walk"], bm, b["work"] > 0, t)
 		else:
-			body.position.y = sin(t * 40) * .015 if b["work"] > 0 else 0.0
+			nd.get_node("body").position.y = sin(t * 40) * .012 if (b["work"] > 0 or bm) else 0.0
 
-	var pc := floori(P["pos"].x / T)
+	var pc2 := floori(P["pos"].x / T)
 	var pr := floori(P["pos"].y / T)
-	cursor.position = Vector3(pc + .5, .135 if plot_at(pc, pr) >= 0 and plot_at(pc, pr) < n else .02, pr + .5)
+	var on_plot := plot_at(pc2, pr) >= 0 and plot_at(pc2, pr) < n
+	cursor.position = Vector3(pc2 + .5, .175 if on_plot else .03, pr + .5)
 	target_mark.visible = P["target"] != null
 	if P["target"] != null:
-		target_mark.position = w3(P["target"]["pos"], .3 + sin(t * 6) * .05)
+		target_mark.position = w3(P["target"]["pos"], .2)
+		target_mark.scale = Vector3.ONE * (1.0 + sin(t * 6) * .15)
+
+	# Schmetterlinge
+	for bf in butterflies:
+		var ph: float = bf["phase"]
+		var c: Vector3 = bf["center"]
+		var pos := c + Vector3(sin(t * .3 + ph) * 2.5, .6 + sin(t * 1.7 + ph) * .25, sin(t * .23 + ph * 2) * 1.8)
+		var node: Node3D = bf["node"]
+		var dirv := pos - node.position
+		node.position = pos
+		if dirv.length() > .0001:
+			node.rotation.y = atan2(dirv.x, dirv.z)
+		var flap := sin(t * 22 + ph) * .9
+		bf["wings"][0].rotation.z = flap
+		bf["wings"][1].rotation.z = -flap
 
 	# Schwebende Texte
-	var parent3 := player_node.get_parent()
 	for f in floats:
 		if f["node"] == null:
-			f["node"] = label3d(parent3, f["txt"], Vector3.ZERO, 40, f["col"])
+			f["node"] = label3d(world_root, f["txt"], Vector3.ZERO, 40, f["col"])
 		var l: Label3D = f["node"]
 		l.position = w3(f["pos"], 1.3 + (1.3 - f["life"]) * .8)
 		var a: float = minf(1.0, f["life"] * 1.5)
@@ -1042,10 +1583,28 @@ func _build_ui() -> void:
 	ui_hint.add_theme_font_size_override("normal_font_size", 16)
 	ui_hint.add_theme_font_size_override("bold_font_size", 16)
 	hint_box.add_child(ui_hint)
-	var keys := _lbl("Klicken: hinlaufen und pflanzen/ernten. Tastatur: Pfeiltasten oder WASD laufen, Leertaste benutzt das Feld unter dir, 1–3 wählt den Samen.", 13, Color("#cfe8cf"))
+	var keys := _lbl("Stick oder Gamepad: laufen · Benutzen / A: pflanzen, ernten, verkaufen · geht auch: Klick auf den Boden, WASD + Leertaste", 13, Color("#cfe8cf"))
 	keys.position = Vector2(14, 34)
 	keys.size = Vector2(856, 20)
 	hint_box.add_child(keys)
+
+	joystick = Joystick.new()
+	joystick.position = Vector2(28, 500)
+	root.add_child(joystick)
+	var use := Button.new()
+	use.text = "Benutzen"
+	use.focus_mode = Control.FOCUS_NONE
+	use.position = Vector2(196, 556)
+	use.size = Vector2(110, 84)
+	use.add_theme_font_override("font", font_b)
+	use.add_theme_font_size_override("font_size", 18)
+	for st in ["normal", "hover", "pressed"]:
+		var sb := _style(ACC if st != "pressed" else Color("#e0650c"), 42, Color(1, 1, 1, 0.85), 3)
+		use.add_theme_stylebox_override(st, sb)
+	for st in ["font_color", "font_hover_color", "font_pressed_color"]:
+		use.add_theme_color_override(st, Color.WHITE)
+	use.button_down.connect(use_here)
+	root.add_child(use)
 
 	var side := Panel.new()
 	side.position = Vector2(916, 16)
@@ -1241,9 +1800,9 @@ func refresh() -> void:
 			break
 	var h := ""
 	if not S["harvested"] and not growing:
-		h = "Klick auf ein [b]braunes Beet[/b], um Karotten zu pflanzen (1 € Samen)."
+		h = "Lauf zu einem [b]braunen Beet[/b] und drück [b]Benutzen[/b] (oder klick drauf): Karotten pflanzen, 1 € Samen."
 	elif not S["harvested"]:
-		h = "Karotten wachsen in [b]5 Sekunden[/b]. Wenn es funkelt, klick nochmal drauf zum Ernten."
+		h = "Karotten wachsen in [b]5 Sekunden[/b]. Wenn es funkelt, nochmal [b]Benutzen[/b] zum Ernten."
 	elif not S["sold"]:
 		h = "Bring deine Ernte zum [b]Marktstand[/b] links und verkaufe sie."
 	elif not own("ernter"):

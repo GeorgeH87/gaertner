@@ -1,11 +1,12 @@
 # Gärtner & Metzger (Godot 4.8)
 
-3D-Farm-Spiel mit Kamera von schräg oben, die dem Gärtner folgt (Welt: 36 × 24 Felder). Du bist Gärtner und Metzger. Karotten (5 s), Kürbisse (15 s) und
+3D-Farm-Spiel (Gras-, Wasser- und Laub-Shader, Partikel, Schatten) mit Kamera von schräg oben, die dem Gärtner folgt (Welt: 36 × 24 Felder). Du bist Gärtner und Metzger. Karotten (5 s), Kürbisse (15 s) und
 Zuckerrüben (20 s) pflanzen, ernten, am Markt verkaufen. Mit dem Geld: Erntemaschine,
 Pflanzmaschine, Helfer-Gärtner, mehr Beete, Werkzeuge (Gummistiefel, Gießkanne, Sichel)
 und die Schlachtstätte mit Messer und Fleischwolf. Ressourcen: Geld, Pflanzen, Fleisch, Zucker.
 
-- `main.gd` – gesamte Spiellogik, Zeichnung und Oberfläche
+- `main.gd` – Spiellogik, 3D-Welt, Steuerung (Bildschirm-Joystick, Gamepad, Maus, Tastatur) und Oberfläche
+- `shaders/` – Boden, Gras, Wasser, Laub, Holz/Dachziegel
 - `tests/test_logic.gd` – Logiktest: `godot --headless --script tests/test_logic.gd`
 - `tools/embed_pck.py` – packt nach dem Export `index.pck` in `index.pck.js`
   (der Claude-Artifact-Host liefert keine .pck-Dateien aus)
