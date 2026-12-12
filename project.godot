@@ -14,12 +14,15 @@ window/size/viewport_width=1240
 window/size/viewport_height=744
 window/stretch/mode="canvas_items"
 window/stretch/aspect="keep"
+window/handheld/orientation=4
 
 [gui]
 
 common/drop_mouse_on_gui_input_disabled=true
 
 [rendering]
+
+textures/vram_compression/import_etc2_astc=true
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"

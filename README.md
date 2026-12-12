@@ -21,3 +21,10 @@ python3 tools/embed_pck.py build/web
 
 Export ohne Threads (`variant/thread_support=false`), damit es ohne
 Cross-Origin-Isolation-Header läuft. Schrift: Fredoka (SIL OFL, `fonts/OFL.txt`).
+
+## Android-APK
+
+`.github/workflows/android.yml` baut bei jedem Push auf `main` eine APK (Debug-signiert,
+zum Testen auf dem eigenen Handy). Sie liegt im Actions-Lauf unter „Artifacts“ als
+`gaertner-apk`. Ein Tag wie `v0.4` hängt die APK zusätzlich an ein GitHub-Release.
+Auf dem Handy: Zwei Finger gehen gleichzeitig (Joystick halten und „Benutzen“ tippen).

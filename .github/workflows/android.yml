@@ -1,0 +1,94 @@
+name: Android-APK bauen
+
+# Baut bei jedem Push auf main (und von Hand über "Run workflow") eine installierbare APK.
+# Die APK ist mit einem Debug-Schlüssel signiert: zum Testen auf dem eigenen Handy gedacht,
+# nicht für den Play Store. Bei einem Tag wie v0.4 wird sie zusätzlich an ein Release gehängt.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.8"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android-SDK-Teile installieren
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+
+      - name: Godot und Android-Vorlagen laden
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -sSfLO "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -sSfLO "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          sudo mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
+          tdir="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$tdir"
+          unzip -qj "Godot_v${GODOT_VERSION}-stable_export_templates.tpz" \
+            templates/android_debug.apk templates/android_release.apk templates/android_source.zip templates/version.txt -d "$tdir"
+          rm -f ./*.zip ./*.tpz
+
+      - name: Editor einrichten (SDK, Java, Debug-Schlüssel)
+        run: |
+          godot --headless --editor --quit || true
+          cfg="$HOME/.config/godot/editor_settings-${GODOT_VERSION}.tres"
+          ks="$HOME/.local/share/godot/keystores/debug.keystore"
+          if [ ! -f "$ks" ]; then
+            mkdir -p "$(dirname "$ks")"
+            keytool -genkeypair -v -keystore "$ks" -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          python3 - "$cfg" "$ANDROID_SDK_ROOT" "$JAVA_HOME" "$ks" <<'PY'
+          import re, sys
+          cfg, sdk, java, ks = sys.argv[1:]
+          s = open(cfg).read()
+          want = {
+              "export/android/android_sdk_path": sdk,
+              "export/android/java_sdk_path": java,
+              "export/android/debug_keystore": ks,
+              "export/android/debug_keystore_user": "androiddebugkey",
+              "export/android/debug_keystore_pass": "android",
+          }
+          for k, v in want.items():
+              line = f'{k} = "{v}"'
+              if re.search(rf"^{re.escape(k)} = .*$", s, flags=re.M):
+                  s = re.sub(rf"^{re.escape(k)} = .*$", line, s, flags=re.M)
+              else:
+                  s = s.rstrip("\n") + "\n" + line + "\n"
+          open(cfg, "w").write(s)
+          PY
+
+      - name: APK exportieren
+        run: |
+          mkdir -p build/android
+          godot --headless --import || true
+          godot --headless --export-debug "Android" build/android/gaertner.apk
+          ls -la build/android
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gaertner-apk
+          path: build/android/gaertner.apk
+
+      - name: An Release hängen
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/android/gaertner.apk

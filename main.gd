@@ -301,12 +301,14 @@ func move_to(o: Dictionary, target: Vector2, sp: float, dt: float) -> bool:
 # ---------------------------------------------------------------- Steuerung per Stick
 
 var joystick: Joystick
+var use_btn: Button
 
 
 ## Bildschirm-Joystick: mit Finger oder Maus ziehen. value ist ein Vektor mit Länge 0..1.
 class Joystick extends Control:
 	var value := Vector2.ZERO
 	var active := false
+	var touch_index := -1
 	const RAD := 70.0
 
 	func _init() -> void:
@@ -392,6 +394,28 @@ func _make_font(weight: int) -> Font:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED:
 		save_game()
+
+
+func _input(ev: InputEvent) -> void:
+	# Mehrere Finger: Der erste Finger läuft über die normale Maus-Nachbildung.
+	# Weitere Finger (z. B. Joystick halten und gleichzeitig „Benutzen“ tippen) behandeln wir hier.
+	if joystick == null:
+		return
+	if ev is InputEventScreenTouch and ev.index > 0:
+		if ev.pressed:
+			if joystick.get_global_rect().has_point(ev.position):
+				joystick.touch_index = ev.index
+				joystick.active = true
+				joystick._set_from(ev.position - joystick.global_position)
+			elif use_btn.get_global_rect().has_point(ev.position):
+				use_here()
+		elif ev.index == joystick.touch_index:
+			joystick.touch_index = -1
+			joystick.active = false
+			joystick.value = Vector2.ZERO
+			joystick.queue_redraw()
+	elif ev is InputEventScreenDrag and ev.index > 0 and ev.index == joystick.touch_index:
+		joystick._set_from(ev.position - joystick.global_position)
 
 
 func _unhandled_input(ev: InputEvent) -> void:
@@ -1568,6 +1592,7 @@ func _build_ui() -> void:
 	joystick.position = Vector2(28, 500)
 	root.add_child(joystick)
 	var use := Button.new()
+	use_btn = use
 	use.text = "Benutzen"
 	use.focus_mode = Control.FOCUS_NONE
 	use.position = Vector2(196, 556)
